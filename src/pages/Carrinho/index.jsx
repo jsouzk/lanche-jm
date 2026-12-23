@@ -2,10 +2,23 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { FaWhatsapp } from "react-icons/fa";
 
-import { storeConfig, locaisEntrega, taxasEntrega } from "../../config/store";
 import { useCart } from "../../context/cartContextValue";
+import { useStore } from "../../context/storeContext";
+import { createOrder, quoteOrder } from "../../services/api";
 import { formatCurrency } from "../../utils/formatCurrency";
-import { getStoreStatus } from "../../utils/storeStatus";
+import { buildOrderPayload } from "../../utils/orderPayload";
+import { buildOrderWhatsAppUrl, compareQuoteWithOrder } from "../../utils/orderFinalization";
+import {
+  getAvailablePaymentOptions,
+  getPaymentFeeDetails,
+  getValidPaymentSelection,
+} from "../../utils/paymentOptions";
+import {
+  canConfirmOrder,
+  createOfficialPixPayload,
+  getQuoteErrorMessage,
+  resolveQuoteState,
+} from "../../utils/quoteState";
 import CartItem from "./components/CartItem";
 import PixBox from "./components/PixBox";
 import ResumoPedido from "./components/ResumoPedido";
@@ -23,18 +36,29 @@ const getSavedCustomer = () => {
 };
 
 function Carrinho() {
+  const { store, loading: storeLoading, error: storeError, refreshStore } = useStore();
+  const locaisEntrega = store?.locaisEntrega ?? [];
   const savedCustomer = useMemo(() => getSavedCustomer(), []);
   const [observacao, setObservacao] = useState("");
   const [tipoPedido, setTipoPedido] = useState(savedCustomer.tipoPedido || "");
   const [endereco, setEndereco] = useState(savedCustomer.endereco || "");
   const [referencia, setReferencia] = useState(savedCustomer.referencia || "");
   const [local, setLocal] = useState(savedCustomer.local || "");
-  const [pagamento, setPagamento] = useState(savedCustomer.pagamento || "");
+  const [pagamentoSelecionado, setPagamentoSelecionado] = useState(savedCustomer.pagamento || "");
   const [valorPago, setValorPago] = useState("");
   const [valorNumerico, setValorNumerico] = useState(0);
   const [nomeCliente, setNomeCliente] = useState(savedCustomer.nomeCliente || "");
   const [erro, setErro] = useState("");
   const [showReview, setShowReview] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [confirmedOrder, setConfirmedOrder] = useState(null);
+  const [uncertainOrderPayload, setUncertainOrderPayload] = useState(null);
+  const [reconfirmationRequired, setReconfirmationRequired] = useState(false);
+  const [finalizationNotice, setFinalizationNotice] = useState("");
+  const [whatsappError, setWhatsappError] = useState("");
+  const [whatsappOpened, setWhatsappOpened] = useState(false);
+  const [quoteState, setQuoteState] = useState({ status: "idle", key: "", data: null, error: "" });
+  const [quoteRetry, setQuoteRetry] = useState(0);
 
   const {
     cart,
@@ -44,19 +68,93 @@ function Carrinho() {
     updateItemObservation,
     clearCart,
   } = useCart();
-  const storeStatus = getStoreStatus(storeConfig.schedule);
-
-  const subtotal = cart.reduce((acc, item) => acc + item.preco * item.quantity, 0);
-  const taxaEntrega = tipoPedido === "entrega" && local ? taxasEntrega[local] : 0;
-  const total = subtotal + taxaEntrega;
-
-  let taxaPagamento = 0;
-  if (pagamento === "credito") taxaPagamento = total * 0.0498;
-  else if (pagamento === "debito") taxaPagamento = total * 0.0199;
-
-  const totalFinal = total + taxaPagamento;
-  const troco = pagamento === "dinheiro" ? valorNumerico - totalFinal : 0;
+  const storeStatus = store?.status;
+  const pagamento = useMemo(
+    () => getValidPaymentSelection(pagamentoSelecionado, Boolean(store?.pixAvailable)),
+    [pagamentoSelecionado, store?.pixAvailable],
+  );
+  const pixUnavailableNotice = Boolean(
+    store && !storeLoading && !store.pixAvailable && pagamentoSelecionado === "pix",
+  );
+  const paymentOptions = getAvailablePaymentOptions(Boolean(store?.pixAvailable));
   const localEntrega = locaisEntrega.find((item) => item.value === local);
+  const quoteItemsKey = JSON.stringify(
+    buildOrderPayload({
+      cart,
+      nomeCliente: "",
+      tipoPedido,
+      endereco,
+      referencia,
+      local,
+      pagamento,
+      valorNumerico,
+      observacao: "",
+    }).items.map(({ product_id, quantity, flavors }) => ({ product_id, quantity, flavors })),
+  );
+  const quotePayload = useMemo(() => ({
+    order_type: tipoPedido,
+    address: tipoPedido === "entrega" ? endereco.trim() : "",
+    reference: tipoPedido === "entrega" ? referencia.trim() : "",
+    delivery_area_value: tipoPedido === "entrega" ? local : "",
+    payment_method: pagamento,
+    amount_paid: pagamento === "dinheiro" ? valorNumerico.toFixed(2) : "0.00",
+    items: JSON.parse(quoteItemsKey),
+  }), [quoteItemsKey, tipoPedido, endereco, referencia, local, pagamento, valorNumerico]);
+  const quoteKey = JSON.stringify({
+    payload: quotePayload,
+    deliveryAreas: store?.locaisEntrega.map(({ value, fee }) => [value, fee]) ?? [],
+  });
+  const quoteEligible = Boolean(
+    store
+    && !storeLoading
+    && cart.length > 0
+    && tipoPedido
+    && pagamento
+    && (tipoPedido !== "entrega" || (localEntrega && endereco.trim() && referencia.trim())),
+  );
+
+  useEffect(() => {
+    if (!quoteEligible) return undefined;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setQuoteState({ status: "loading", key: quoteKey, data: null, error: "" });
+      quoteOrder(quotePayload, { signal: controller.signal })
+        .then((data) => {
+          if (controller.signal.aborted) return;
+          if (!data?.valid || !Array.isArray(data.items)) {
+            throw new Error("A API nao retornou uma cotacao valida.");
+          }
+          setQuoteState({ status: "valid", key: quoteKey, data, error: "" });
+        })
+        .catch((error) => {
+          if (controller.signal.aborted || error.name === "AbortError") return;
+          const message = getQuoteErrorMessage(error);
+          setQuoteState({ status: "error", key: quoteKey, data: null, error: message });
+        });
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [quoteEligible, quoteKey, quotePayload, quoteRetry]);
+
+  const currentQuoteState = resolveQuoteState(quoteState, quoteKey, quoteEligible);
+  const { status: quoteStatus, quote: officialQuote, error: quoteError } = currentQuoteState;
+  const pricingData = confirmedOrder || officialQuote;
+  const pricingStatus = confirmedOrder ? "valid" : quoteStatus;
+  const orderLocked = Boolean(confirmedOrder || uncertainOrderPayload);
+
+  const payloadPix = useMemo(
+    () => createOfficialPixPayload(
+      confirmedOrder ? { ...confirmedOrder, valid: true } : officialQuote,
+      pagamento,
+      store,
+    ),
+    [confirmedOrder, officialQuote, pagamento, store],
+  );
+
   const orderId = useMemo(() => {
     const now = new Date();
     const date = now.toISOString().slice(0, 10).replaceAll("-", "");
@@ -70,17 +168,6 @@ function Carrinho() {
       JSON.stringify({ nomeCliente, tipoPedido, endereco, referencia, local, pagamento }),
     );
   }, [nomeCliente, tipoPedido, endereco, referencia, local, pagamento]);
-
-  const payloadPix = useMemo(
-    () =>
-      gerarPayloadPix({
-        chave: storeConfig.pixKey,
-        nome: storeConfig.pixReceiver,
-        cidade: storeConfig.pixCity,
-        valor: totalFinal,
-      }),
-    [totalFinal],
-  );
 
   const handleValorPago = (e) => {
     const apenasNumeros = e.target.value.replace(/\D/g, "");
@@ -96,26 +183,35 @@ function Carrinho() {
   };
 
   const validarPedido = () => {
+    if (storeLoading) return "Carregando as configurações da loja.";
+    if (!store) return "As configurações da loja estão indisponíveis. Tente novamente.";
     if (cart.length === 0) return "Seu carrinho está vazio.";
     if (!nomeCliente.trim()) return "Informe seu nome.";
     if (!tipoPedido) return "Escolha entrega ou retirada.";
     if (tipoPedido === "entrega" && !endereco.trim()) return "Informe o endereço completo.";
     if (tipoPedido === "entrega" && !referencia.trim()) return "Informe um ponto de referência.";
-    if (tipoPedido === "entrega" && !local) return "Escolha o local de entrega.";
+    if (tipoPedido === "entrega" && (!local || !localEntrega)) return "Escolha um local de entrega disponível.";
     if (!pagamento) return "Escolha a forma de pagamento.";
-    if (pagamento === "dinheiro" && valorNumerico < totalFinal) {
-      return "Informe um valor suficiente para calcular o troco.";
-    }
     return "";
   };
 
   const handleClearCart = () => {
+    if (confirmedOrder) {
+      limparPedidoConfirmado();
+      return;
+    }
+    if (uncertainOrderPayload) return;
     if (window.confirm("Tem certeza que deseja limpar o carrinho?")) {
       clearCart();
     }
   };
 
   const abrirRevisao = () => {
+    if (!officialQuote) {
+      setErro(quoteError || "Aguarde uma cotacao oficial valida antes de revisar o pedido.");
+      setShowReview(false);
+      return;
+    }
     const mensagemErro = validarPedido();
     if (mensagemErro) {
       setErro(mensagemErro);
@@ -127,86 +223,121 @@ function Carrinho() {
     setShowReview(true);
   };
 
-  const gerarMensagemPedido = () => {
-    const itens = cart
-      .map((item, index) => {
-        const combo = item.comboPizzas?.length
-          ? `\n${item.comboPizzas.map((pizza) => `   ${pizza.label}: ${pizza.sabor}`).join("\n")}`
-          : "";
-        const sabores = !combo && item.sabores ? `\n   Sabores: ${item.sabores}` : "";
-        const itemObs = item.observation?.trim() ? `\n   Obs. item: ${item.observation.trim()}` : "";
+  const abrirConversaWhatsApp = (pedido, reservedWindow = null) => {
+    const url = buildOrderWhatsAppUrl(pedido, store);
+    if (!url) {
+      setWhatsappError("Pedido registrado no Django. O WhatsApp da loja esta indisponivel; atualize as configuracoes e tente novamente.");
+      return false;
+    }
 
-        return `${index + 1}. ${item.nome}
-   Quantidade: ${item.quantity}
-   Unitário: ${formatCurrency(item.preco)}
-   Total item: ${formatCurrency(item.preco * item.quantity)}${combo}${sabores}${itemObs}`;
-      })
-      .join("\n\n");
-
-    const retiradaOuEntrega = tipoPedido === "entrega"
-      ? `Entrega
-Endereço: ${endereco.trim()}
-Referência: ${referencia.trim()}
-Local: ${localEntrega?.label}
-Taxa: ${formatCurrency(taxaEntrega)}`
-      : "Retirada no local";
-
-    const pagamentoTexto = [
-      `Forma: ${pagamento.toUpperCase()}`,
-      pagamento === "credito" ? "Taxa do cartão de crédito: +4,98%" : "",
-      pagamento === "debito" ? "Taxa do cartão de débito: +1,99%" : "",
-      pagamento === "dinheiro" ? `Troco para: ${formatCurrency(valorNumerico)}` : "",
-      pagamento === "dinheiro" ? `Troco: ${formatCurrency(troco)}` : "",
-      pagamento === "pix" ? "Enviar comprovante após o Pix" : "",
-    ].filter(Boolean).join("\n");
-
-    return `NOVO PEDIDO - LANCHE J.M
-Pedido: ${orderId}
-
-Loja: ${storeStatus.label} (${storeStatus.detail})
-
-CLIENTE
-Nome: ${nomeCliente.trim()}
-
-ITENS
-${itens}
-
-ENTREGA/RETIRADA
-${retiradaOuEntrega}
-
-PAGAMENTO
-${pagamentoTexto}
-
-RESUMO
-Subtotal: ${formatCurrency(subtotal)}
-Entrega: ${formatCurrency(taxaEntrega)}
-Taxa maquininha: ${formatCurrency(taxaPagamento)}
-Total: ${formatCurrency(totalFinal)}
-
-OBSERVAÇÕES GERAIS
-${observacao.trim() || "Sem observações."}
-
-Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.`;
+    try {
+      let tab = reservedWindow;
+      if (tab && !tab.closed) {
+        tab.location.href = url;
+      } else {
+        tab = window.open(url, "_blank");
+      }
+      if (!tab) throw new Error("A janela foi bloqueada pelo navegador.");
+      try { tab.opener = null; } catch { /* The browser may restrict opener access. */ }
+      setWhatsappError("");
+      setWhatsappOpened(true);
+      return true;
+    } catch {
+      reservedWindow?.close?.();
+      setWhatsappError("Pedido registrado no Django, mas o WhatsApp nao abriu. Use o botao abaixo para tentar novamente sem criar outro pedido.");
+      return false;
+    }
   };
 
-  const enviarWhatsApp = () => {
-    if (!storeStatus.isOpen && !window.confirm("A loja aparece como fechada agora. Deseja enviar o pedido mesmo assim?")) {
+  const limparPedidoConfirmado = (openedNow = false) => {
+    if (!(whatsappOpened || openedNow) || !window.confirm("A conversa do WhatsApp foi aberta. Deseja limpar o carrinho?")) return;
+    clearCart();
+    setConfirmedOrder(null);
+    setUncertainOrderPayload(null);
+    setReconfirmationRequired(false);
+    setFinalizationNotice("");
+    setWhatsappError("");
+    setWhatsappOpened(false);
+    setShowReview(false);
+  };
+
+  const enviarWhatsApp = async () => {
+    if (confirmedOrder) {
+      if (abrirConversaWhatsApp(confirmedOrder)) limparPedidoConfirmado(true);
+      return;
+    }
+    if (!officialQuote && !uncertainOrderPayload) {
+      setErro(quoteError || "Aguarde uma cotacao oficial valida antes de enviar o pedido.");
+      return;
+    }
+    if (!store?.whatsappNumber && !uncertainOrderPayload) {
+      setErro("O WhatsApp da loja esta indisponivel. Tente novamente mais tarde.");
+      return;
+    }
+    if (!uncertainOrderPayload && storeStatus && !storeStatus.isOpen
+      && !window.confirm("A loja aparece como fechada agora. Deseja enviar o pedido mesmo assim?")) {
       return;
     }
 
-    window.open(
-      `https://wa.me/${storeConfig.whatsappNumber}?text=${encodeURIComponent(gerarMensagemPedido())}`,
-      "_blank",
-    );
+    const payload = uncertainOrderPayload || buildOrderPayload({
+      cart,
+      nomeCliente,
+      tipoPedido,
+      endereco,
+      referencia,
+      local,
+      pagamento,
+      valorNumerico,
+      observacao,
+    });
+    let popup = null;
+    try { popup = window.open("about:blank", "_blank"); } catch { /* Continue; the UI will offer a retry link. */ }
 
-    if (window.confirm("Pedido enviado no WhatsApp? Deseja limpar o carrinho?")) {
-      clearCart();
-      setShowReview(false);
+    setSending(true);
+    setErro("");
+    setWhatsappError("");
+
+    try {
+      const pedido = await createOrder(payload);
+      setConfirmedOrder(pedido);
+      setUncertainOrderPayload(null);
+      setShowReview(true);
+      const comparison = compareQuoteWithOrder(officialQuote, pedido);
+      setReconfirmationRequired(comparison.hasDifferences);
+      setFinalizationNotice(comparison.hasDifferences
+        ? comparison.amountDueChanged
+          ? "O Django registrou valores diferentes da cotacao. Revise o total oficial abaixo e confirme antes de abrir o WhatsApp."
+          : "O Django registrou detalhes diferentes da cotacao. Os dados oficiais do pedido estao atualizados abaixo."
+        : "Pedido registrado com os valores oficiais do Django.");
+      setSending(false);
+
+      if (comparison.hasDifferences) {
+        popup?.close?.();
+        return;
+      }
+
+      if (abrirConversaWhatsApp(pedido, popup)) limparPedidoConfirmado(true);
+    } catch (error) {
+      popup?.close?.();
+      setSending(false);
+      setShowReview(true);
+      if (error.status === 400) {
+        setUncertainOrderPayload(null);
+        setErro(`O Django rejeitou o pedido; nenhum pedido foi criado. ${error.message}`);
+      } else if (error.status === 429) {
+        setUncertainOrderPayload(null);
+        setErro(`Limite de pedidos atingido; nenhum pedido foi criado. Tente novamente mais tarde. ${error.message}`);
+      } else {
+        setUncertainOrderPayload(payload);
+        setErro(`Nao recebemos confirmacao do servidor. O pedido pode ter sido gravado; tente confirmar novamente para verificar sem duplicar. ${error.message}`);
+      }
     }
   };
 
   const faltaPreencher = validarPedido();
-  const isFormValid = !faltaPreencher;
+  const isFormValid = Boolean(
+    confirmedOrder || uncertainOrderPayload || canConfirmOrder(!faltaPreencher, officialQuote),
+  );
 
   return (
     <main className="carrinho">
@@ -214,9 +345,14 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
         <span className="cart-eyebrow">pedido no capricho</span>
         <h1>Carrinho</h1>
         <p>Confira os itens, escolha a entrega e finalize direto pelo WhatsApp.</p>
-        <div className={`cart-store-status ${storeStatus.isOpen ? "open" : "closed"}`}>
-          <strong>{storeStatus.label}</strong>
-          <span>{storeStatus.detail}</span>
+        <div className={`cart-store-status ${storeStatus?.isOpen ? "open" : "closed"}`}>
+          {storeLoading ? (
+            <strong>Carregando informações da loja...</strong>
+          ) : storeError || !storeStatus ? (
+            <><strong>Informações da loja indisponíveis</strong><button type="button" onClick={refreshStore}>Tentar novamente</button></>
+          ) : (
+            <><strong>{storeStatus.label}</strong><span>{storeStatus.detail}</span></>
+          )}
         </div>
       </section>
 
@@ -233,10 +369,13 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
                 <h2>Itens escolhidos</h2>
                 <Link to="/cardapio">Continuar comprando</Link>
               </div>
-              {cart.map((item) => (
+              {cart.map((item, index) => (
                 <CartItem
-                  key={item.cartId || String(item.id)}
+                  key={item.cartId || String(item.productId || item.id)}
                   item={item}
+                  quoteItem={pricingData?.items[index]}
+                  quoteStatus={pricingStatus}
+                  locked={orderLocked}
                   onIncrease={increase}
                   onDecrease={decrease}
                   onRemove={removeFromCart}
@@ -252,6 +391,7 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
                   type="text"
                   placeholder="Digite seu nome"
                   value={nomeCliente}
+                  disabled={orderLocked}
                   onChange={(e) => setNomeCliente(e.target.value)}
                 />
               </div>
@@ -266,6 +406,7 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
                         name="tipo"
                         value={tipo}
                         checked={tipoPedido === tipo}
+                        disabled={orderLocked}
                         onChange={(e) => setTipoPedido(e.target.value)}
                       />
                       {tipo === "entrega" ? "Entrega" : "Retirar no local"}
@@ -282,12 +423,14 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
                       type="text"
                       placeholder="Digite seu endereço completo"
                       value={endereco}
+                      disabled={orderLocked}
                       onChange={(e) => setEndereco(e.target.value)}
                     />
                     <input
                       type="text"
                       placeholder="Ponto de referência"
                       value={referencia}
+                      disabled={orderLocked}
                       onChange={(e) => setReferencia(e.target.value)}
                     />
                   </div>
@@ -302,11 +445,15 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
                             name="local"
                             value={l.value}
                             checked={local === l.value}
+                            disabled={orderLocked}
                             onChange={(e) => setLocal(e.target.value)}
                           />
                           {l.label} - <strong>{formatCurrency(l.taxa)}</strong>
                         </label>
                       ))}
+                      {!storeLoading && !storeError && locaisEntrega.length === 0 && (
+                        <p>Nenhuma área de entrega está disponível no momento.</p>
+                      )}
                     </div>
                   </div>
                 </>
@@ -315,29 +462,28 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
               <div className="form-section">
                 <h2>Forma de pagamento</h2>
                 <div className="option-grid two">
-                  {[
-                    { value: "pix", label: "Pix" },
-                    { value: "dinheiro", label: "Dinheiro" },
-                    { value: "credito", label: "Cartão de crédito (+4,98%)" },
-                    { value: "debito", label: "Cartão de débito (+1,99%)" },
-                  ].map((op) => (
+                  {paymentOptions.map((op) => (
                     <label key={op.value}>
                       <input
                         type="radio"
                         name="pagamento"
                         value={op.value}
                         checked={pagamento === op.value}
-                        onChange={(e) => setPagamento(e.target.value)}
+                        disabled={orderLocked}
+                        onChange={(e) => {
+                          setPagamentoSelecionado(e.target.value);
+                        }}
                       />
                       {op.label}
                     </label>
                   ))}
                 </div>
+                {pixUnavailableNotice && (
+                  <p role="status">O Pix esta indisponivel neste ambiente. Escolha outra forma de pagamento.</p>
+                )}
                 {(pagamento === "credito" || pagamento === "debito") && (
                   <p className="fee-hint">
-                    {pagamento === "credito"
-                      ? "Crédito soma 4,98% de taxa da maquininha."
-                      : "Débito soma 1,99% de taxa da maquininha."}
+                    {getPaymentFeeDetails(pagamento, pricingData)}
                   </p>
                 )}
               </div>
@@ -347,6 +493,7 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
                 <textarea
                   placeholder="Ex: entregar no portão, ligar ao chegar..."
                   value={observacao}
+                  disabled={orderLocked}
                   onChange={(e) => setObservacao(e.target.value)}
                   rows={4}
                 />
@@ -359,30 +506,28 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
                     type="text"
                     placeholder="Ex: R$ 50,00"
                     value={valorPago}
+                    disabled={orderLocked}
                     onChange={handleValorPago}
                   />
-                  {valorPago && (
-                    <p className={`troco-label ${troco < 0 ? "error" : ""}`}>
-                      {troco < 0 ? "Valor insuficiente!" : `Troco: ${formatCurrency(troco)}`}
-                    </p>
-                  )}
                 </div>
               )}
 
-              {pagamento === "pix" && <PixBox payloadPix={payloadPix} />}
+              {pagamento === "pix" && (payloadPix
+                ? <PixBox payloadPix={payloadPix} />
+                : <p role="status">QR Pix aparece depois de uma cotacao oficial valida.</p>)}
 
               <ResumoPedido
-                subtotal={subtotal}
-                taxaEntrega={taxaEntrega}
-                taxaPagamento={taxaPagamento}
-                totalFinal={totalFinal}
+                quote={pricingData}
+                status={pricingStatus}
+                error={quoteError}
+                onRetry={() => setQuoteRetry((version) => version + 1)}
               />
 
               {!isFormValid && <p className="missing-hint">{faltaPreencher}</p>}
               {erro && <p className="form-error" role="alert">{erro}</p>}
 
               <div className="cart-buttons">
-                <button className="btn-clear" onClick={handleClearCart}>
+                <button className="btn-clear" onClick={handleClearCart} disabled={orderLocked && !whatsappOpened}>
                   Limpar carrinho
                 </button>
                 <button className="btn-finish" onClick={abrirRevisao} disabled={!isFormValid}>
@@ -393,12 +538,12 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
             </section>
           </div>
 
-          {showReview && (
+          {showReview && pricingData && (
             <section className="review-panel" aria-live="polite">
               <div className="review-header">
                 <div>
-                  <span>Pedido {orderId}</span>
-                  <h2>Confira antes de enviar</h2>
+                  <span>Pedido {confirmedOrder?.code || orderId}</span>
+                  <h2>{confirmedOrder ? "Pedido registrado" : "Confira antes de enviar"}</h2>
                 </div>
                 <button type="button" onClick={() => setShowReview(false)}>Editar</button>
               </div>
@@ -406,32 +551,48 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
               <div className="review-grid">
                 <div>
                   <h3>Cliente</h3>
-                  <p>{nomeCliente}</p>
+                  <p>{confirmedOrder?.customer_name || nomeCliente}</p>
                 </div>
                 <div>
                   <h3>Entrega/retirada</h3>
-                  <p>{tipoPedido === "entrega" ? `${localEntrega?.label} - ${endereco}` : "Retirada no local"}</p>
+                  <p>{(confirmedOrder?.order_type || tipoPedido) === "entrega" ? `${localEntrega?.label || "Entrega"} - ${confirmedOrder?.address || endereco}` : "Retirada no local"}</p>
                   {tipoPedido === "entrega" && <small>Referência: {referencia}</small>}
                 </div>
                 <div>
                   <h3>Pagamento</h3>
-                  <p>{pagamento.toUpperCase()}</p>
+                  <p>{(confirmedOrder?.payment_method || pagamento).toUpperCase()}</p>
                 </div>
                 <div>
                   <h3>Total</h3>
-                  <p>{formatCurrency(totalFinal)}</p>
+                  <p>{formatCurrency(Number(pricingData.total))}</p>
                 </div>
               </div>
 
-              <button type="button" className="btn-send-whatsapp" onClick={enviarWhatsApp}>
+              {finalizationNotice && <p className="form-error" role="status">{finalizationNotice}</p>}
+              {whatsappError && <p className="form-error" role="alert">{whatsappError}</p>}
+
+              <button
+                type="button"
+                className="btn-send-whatsapp"
+                onClick={enviarWhatsApp}
+                disabled={sending || (!confirmedOrder && !uncertainOrderPayload && !isFormValid)}
+              >
                 <FaWhatsapp size={18} />
-                Enviar pelo WhatsApp
+                {sending
+                  ? "Salvando pedido..."
+                  : confirmedOrder
+                    ? reconfirmationRequired
+                      ? "Confirmar dados e abrir WhatsApp"
+                      : "Abrir conversa no WhatsApp"
+                    : uncertainOrderPayload
+                      ? "Tentar confirmar pedido pendente"
+                      : "Enviar pelo WhatsApp"}
               </button>
             </section>
           )}
 
           <div className="mobile-checkout-bar">
-            <span>Total: {formatCurrency(totalFinal)}</span>
+            <span>{pricingData ? `Total: ${formatCurrency(Number(pricingData.total))}` : "Cotacao pendente"}</span>
             <button type="button" onClick={abrirRevisao} disabled={!isFormValid}>
               Revisar
             </button>
@@ -440,41 +601,6 @@ Pedido às ${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "
       )}
     </main>
   );
-}
-
-function gerarPayloadPix({ chave, nome, cidade, valor }) {
-  const format = (id, value) => {
-    const size = value.length.toString().padStart(2, "0");
-    return `${id}${size}${value}`;
-  };
-
-  let payload =
-    format("00", "01") +
-    format("26", format("00", "BR.GOV.BCB.PIX") + format("01", chave.trim())) +
-    format("52", "0000") +
-    format("53", "986");
-
-  if (valor && valor > 0) payload += format("54", Number(valor).toFixed(2));
-
-  payload +=
-    format("58", "BR") +
-    format("59", nome.substring(0, 25).toUpperCase()) +
-    format("60", cidade.substring(0, 15).toUpperCase()) +
-    format("62", format("05", "***"));
-
-  const payloadFinal = payload + "6304";
-  return payloadFinal + crc16(payloadFinal);
-}
-
-function crc16(str) {
-  let crc = 0xffff;
-  for (let i = 0; i < str.length; i++) {
-    crc ^= str.charCodeAt(i) << 8;
-    for (let j = 0; j < 8; j++) {
-      crc = crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1;
-    }
-  }
-  return (crc & 0xffff).toString(16).toUpperCase().padStart(4, "0");
 }
 
 export default Carrinho;

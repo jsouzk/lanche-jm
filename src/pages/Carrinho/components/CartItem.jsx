@@ -1,6 +1,6 @@
 import { formatCurrency } from "../../../utils/formatCurrency";
 
-function CartItem({ item, onIncrease, onDecrease, onRemove, onObservationChange }) {
+function CartItem({ item, quoteItem, quoteStatus, locked, onIncrease, onDecrease, onRemove, onObservationChange }) {
   const cartKey = item.cartId || String(item.id);
 
   return (
@@ -17,11 +17,11 @@ function CartItem({ item, onIncrease, onDecrease, onRemove, onObservationChange 
           item.sabores && <p className="cart-detail">Sabores: {item.sabores}</p>
         )}
         <div className="qty-control">
-          <button onClick={() => onDecrease(cartKey)} aria-label={`Diminuir ${item.nome}`}>
+          <button onClick={() => onDecrease(cartKey)} aria-label={`Diminuir ${item.nome}`} disabled={locked}>
             -
           </button>
           <span>{item.quantity}</span>
-          <button onClick={() => onIncrease(cartKey)} aria-label={`Aumentar ${item.nome}`}>
+          <button onClick={() => onIncrease(cartKey)} aria-label={`Aumentar ${item.nome}`} disabled={locked}>
             +
           </button>
         </div>
@@ -31,6 +31,7 @@ function CartItem({ item, onIncrease, onDecrease, onRemove, onObservationChange 
             rows={2}
             placeholder="Ex: sem cebola, molho separado..."
             value={item.observation || ""}
+            disabled={locked}
             onChange={(event) => onObservationChange(cartKey, event.target.value)}
           />
         </label>
@@ -38,10 +39,18 @@ function CartItem({ item, onIncrease, onDecrease, onRemove, onObservationChange 
 
       <div className="cart-actions">
         <div className="item-prices">
-          <span>Unitário: {formatCurrency(item.preco)}</span>
-          <strong>Total: {formatCurrency(item.preco * item.quantity)}</strong>
+          {quoteItem ? (
+            <>
+              <span>Unitario oficial: {formatCurrency(Number(quoteItem.unit_price))}</span>
+              <strong>Total: {formatCurrency(Number(quoteItem.total))}</strong>
+            </>
+          ) : (
+            <span role="status">
+              {quoteStatus === "error" ? "Cotacao indisponivel" : "Aguardando cotacao oficial"}
+            </span>
+          )}
         </div>
-        <button className="btn-remove" onClick={() => onRemove(cartKey)}>
+        <button className="btn-remove" onClick={() => onRemove(cartKey)} disabled={locked}>
           Remover
         </button>
       </div>

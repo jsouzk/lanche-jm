@@ -68,12 +68,13 @@ function ProdutoCard({ item, onAdd }) {
         ...item,
         preco: precoCalculado,
         sabores: saboresSelecionados,
+        flavorSelections: isComboPizza ? comboPizzas : sabores,
         comboPizzas: isComboPizza
           ? comboPizzas.map((sabor, index) => ({ label: `Pizza ${index + 1}`, sabor }))
           : undefined,
         cartId: hasFlavorPicker
-          ? `${item.id}-${saboresSelecionados.toLowerCase()}`
-          : String(item.id),
+          ? `${item.productId ?? item.id}-${saboresSelecionados.toLowerCase()}`
+          : String(item.productId ?? item.id),
       },
       event,
     );

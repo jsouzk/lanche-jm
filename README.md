@@ -1,116 +1,84 @@
-# 🍔 Lanche J.M
+# Lanche J.M
 
-Aplicação web para pedidos de lanchonete, com foco em praticidade, performance e experiência do usuário.
+Aplicação web para pedidos de lanchonete, com frontend em React/Vite e backend em Django REST Framework.
 
-🔗 **Acesse o projeto:** https://lanchejm.vercel.app
+## Funcionalidades
 
----
+- Cardápio por categoria com busca.
+- Escolha de sabores para pizzas e combos.
+- Carrinho com observação por item.
+- Cotação oficial e cálculo de subtotal, entrega, taxa de cartão e troco pelo Django.
+- Finalização pelo WhatsApp.
+- Backend com API para cardápio, loja, áreas de entrega e pedidos.
+- Admin do Django para gerenciar produtos, taxas e pedidos.
 
-## 📌 Sobre o projeto
+## Tecnologias
 
-O **Lanche J.M** é um sistema frontend desenvolvido para simular o fluxo de pedidos de uma lanchonete, permitindo ao usuário navegar pelo cardápio e montar seu pedido de forma intuitiva.
+- React
+- Vite
+- Django
+- Django REST Framework
+- SQLite em desenvolvimento
 
-Atualmente, o sistema funciona totalmente no **frontend**, mas já está estruturado para futura integração com um backend robusto.
-
----
-
-## 🚀 Tecnologias utilizadas
-
-* React.js
-* Vite
-* Tailwind CSS
-* React Router DOM
-* ESLint
-
----
-
-## 📦 Funcionalidades
-
-* 📋 Listagem de produtos por categoria
-* 🛒 Montagem de pedidos
-* 💰 Cálculo automático de valores
-* 📱 Interface responsiva
-* ⚡ Navegação rápida (SPA)
-
----
-
-## 📁 Estrutura do projeto
+## Como rodar o frontend
 
 ```bash
-lanche-jm/
-│
-├── public/
-├── src/
-│   ├── components/   # Componentes reutilizáveis
-│   ├── pages/        # Páginas da aplicação
-│   ├── context/      # Gerenciamento de estado global
-│   └── App.jsx
-│
-├── index.html
-├── package.json
-├── vite.config.js
-└── eslint.config.js
-```
-
----
-
-## ▶️ Como rodar localmente
-
-```bash
-# Clone o repositório
-git clone https://github.com/seu-usuario/lanche-jm.git
-
-# Acesse a pasta
-cd lanche-jm
-
-# Instale as dependências
 npm install
-
-# Inicie o projeto
 npm run dev
 ```
 
----
+Por padrão, o frontend tenta usar a API em:
 
-## 🌐 Deploy
+```bash
+http://127.0.0.1:8000/api
+```
 
-O projeto está hospedado na **Vercel**:
+Para trocar a URL, crie um arquivo `.env` na raiz:
 
-🔗 https://lanchejm.vercel.app
+```bash
+VITE_API_URL=http://127.0.0.1:8000/api
+```
 
----
+## Como rodar o backend
 
-## 🔮 Próximas melhorias (Backend)
+```bash
+cd backend
+python -m pip install -r requirements.txt
+python manage.py migrate
+python manage.py seed_store --store-fixture staging
+python manage.py createsuperuser
+python manage.py runserver
+```
 
-Planejamento de integração com:
+O comando de carga usa o fixture de staging por padrÃ£o. A opÃ§Ã£o `--store-fixture production` existe somente para uma cÃ³pia local privada de `backend/orders/fixtures/store.json`; esse arquivo nÃ£o deve ser publicado.
 
-* **Django REST Framework**
+Endpoints principais:
 
-Funcionalidades futuras:
+- `GET /api/health/`
+- `GET /api/menu/`
+- `GET /api/store/`
+- `GET /api/orders/`
+- `POST /api/orders/`
+- `GET /api/orders/<codigo>/`
 
-* API de pedidos
-* Persistência em banco de dados
-* Cálculo de taxas e troco no backend
-* Integração com WhatsApp
-* Geração de pagamento via Pix
-* Painel administrativo
+Admin:
 
----
+```bash
+http://127.0.0.1:8000/admin/
+```
 
-## 📌 Status do projeto
+## Fluxo de pedido
 
-🚧 Em desenvolvimento
-✅ Frontend funcional
-🔜 Backend em desenvolvimento futuro
+O React envia os itens e as opções do pedido ao Django para obter uma cotação oficial. A cotação não cria nem salva um pedido. O backend consulta os preços e as taxas cadastradas e calcula os valores; o frontend não é a fonte desses valores.
 
----
+Ao confirmar, o Django recalcula os valores e grava o pedido. O pedido só é considerado registrado depois que o frontend recebe a confirmação da API. O WhatsApp abre após essa gravação e a mensagem usa os dados e valores retornados pelo Django.
 
-## 👨‍💻 Autor
+Se a API não confirmar a criação, o frontend não apresenta o pedido como registrado nem abre o WhatsApp. Quando a resposta do servidor é incerta, uma nova tentativa reutiliza a chave de idempotência para evitar duplicação. Se o pedido já foi gravado, mas o navegador não conseguiu abrir o WhatsApp, o cliente pode tentar abrir a conversa novamente sem criar outro pedido.
 
-**Julio Souza**
+## Deploy atual
 
----
+Frontend: https://lanchejm.vercel.app
 
-## 📄 Licença
+## Autor
 
-Este projeto está sob a licença MIT.
+Julio Souza

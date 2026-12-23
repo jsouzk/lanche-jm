@@ -1,9 +1,8 @@
 import { Link } from "react-router-dom";
 import { FaGithub, FaMapMarkerAlt, FaMotorcycle, FaRegClock, FaWhatsapp } from "react-icons/fa";
 
-import { locaisEntrega, storeConfig } from "../../config/store";
+import { useStore } from "../../context/storeContext";
 import { formatCurrency } from "../../utils/formatCurrency";
-import { getStoreStatus } from "../../utils/storeStatus";
 import Julio from "../../images/julio.jpeg";
 import pizzaHero from "../Home/ImagensHome/pizza.jpg";
 
@@ -35,7 +34,8 @@ const passosPedido = [
 ];
 
 function Sobre() {
-  const status = getStoreStatus(storeConfig.schedule);
+  const { store, loading, error, refreshStore } = useStore();
+  const status = store?.status;
 
   return (
     <main className="sobre-page">
@@ -50,9 +50,14 @@ function Sobre() {
             Uma lanchonete da comunidade, feita para servir comida gostosa, preço justo e atendimento próximo no Lago do Limão.
           </p>
 
-          <div className={`sobre-status ${status.isOpen ? "open" : "closed"}`}>
-            <strong>{status.label}</strong>
-            <span>{status.detail}</span>
+          <div className={`sobre-status ${status?.isOpen ? "open" : "closed"}`}>
+            {loading ? (
+              <strong>Carregando horário...</strong>
+            ) : error || !status ? (
+              <><strong>Informações da loja indisponíveis</strong><button type="button" onClick={refreshStore}>Tentar novamente</button></>
+            ) : (
+              <><strong>{status.label}</strong><span>{status.detail}</span></>
+            )}
           </div>
         </div>
       </section>
@@ -66,7 +71,7 @@ function Sobre() {
         <article>
           <FaRegClock aria-hidden="true" />
           <h2>Horário</h2>
-          <p>{status.detail}</p>
+          <p>{loading ? "Carregando horário..." : error ? "Horário indisponível." : status?.detail}</p>
         </article>
         <article>
           <FaMotorcycle aria-hidden="true" />
@@ -118,14 +123,22 @@ function Sobre() {
         <div className="container">
           <span className="section-label">Entregas</span>
           <h2>Áreas e taxas</h2>
-          <ul className="delivery-list">
-            {locaisEntrega.map((local) => (
-              <li key={local.value}>
-                <span>{local.label}</span>
-                <strong>{formatCurrency(local.taxa)}</strong>
-              </li>
-            ))}
-          </ul>
+          {loading ? (
+            <p>Carregando áreas de entrega...</p>
+          ) : error ? (
+            <p role="alert">Áreas e taxas indisponíveis. <button type="button" onClick={refreshStore}>Tentar novamente</button></p>
+          ) : store?.locaisEntrega.length ? (
+            <ul className="delivery-list">
+              {store.locaisEntrega.map((local) => (
+                <li key={local.value}>
+                  <span>{local.label}</span>
+                  <strong>{formatCurrency(local.taxa)}</strong>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>Nenhuma área de entrega disponível.</p>
+          )}
         </div>
       </section>
 

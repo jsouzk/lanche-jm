@@ -1,10 +1,9 @@
 import { Link } from "react-router-dom";
 import { FaClock, FaMotorcycle, FaShoppingCart, FaWhatsapp } from "react-icons/fa";
 
-import { locaisEntrega, storeConfig } from "../../config/store";
 import { useCart } from "../../context/cartContextValue";
+import { useStore } from "../../context/storeContext";
 import { formatCurrency } from "../../utils/formatCurrency";
-import { getStoreStatus } from "../../utils/storeStatus";
 
 import batatasfritas from "./ImagensHome/batatasfritas.jpg";
 import pizza from "./ImagensHome/pizza.jpg";
@@ -60,10 +59,10 @@ const passos = [
 
 function Home() {
   const { cart } = useCart();
-  const status = getStoreStatus(storeConfig.schedule);
+  const { store, loading, error, refreshStore } = useStore();
+  const status = store?.status;
   const totalItens = cart.reduce((acc, item) => acc + item.quantity, 0);
-  const totalCarrinho = cart.reduce((acc, item) => acc + item.preco * item.quantity, 0);
-  const areasEntrega = locaisEntrega.map((local) => local.label.split(" - ")[0]).join(", ");
+  const areasEntrega = store?.locaisEntrega.map((local) => local.label.split(" - ")[0]).join(", ");
 
   return (
     <main className="home">
@@ -80,16 +79,24 @@ function Home() {
             Hambúrgueres, pizzas, pastéis, combos e bebidas com pedido fácil pelo WhatsApp.
           </p>
 
-          <div className={`home-status ${status.isOpen ? "open" : "closed"}`}>
-            <strong>{status.label}</strong>
-            <span>{status.detail}</span>
+          <div className={`home-status ${status?.isOpen ? "open" : "closed"}`}>
+            {loading ? (
+              <strong>Carregando horário...</strong>
+            ) : error || !status ? (
+              <>
+                <strong>Informações da loja indisponíveis</strong>
+                <button type="button" onClick={refreshStore}>Tentar novamente</button>
+              </>
+            ) : (
+              <><strong>{status.label}</strong><span>{status.detail}</span></>
+            )}
           </div>
 
           {totalItens > 0 && (
             <Link to="/carrinho" className="cart-summary">
               <FaShoppingCart aria-hidden="true" />
               <span>{totalItens} item(ns) no carrinho</span>
-              <strong>{formatCurrency(totalCarrinho)}</strong>
+              <strong>Confira a cotacao oficial no carrinho</strong>
             </Link>
           )}
 
@@ -108,12 +115,20 @@ function Home() {
         <article>
           <FaClock aria-hidden="true" />
           <h2>Funcionamento</h2>
-          <p>{status.detail}</p>
+          <p>{loading ? "Carregando horário..." : error ? "Horário indisponível." : status?.detail}</p>
         </article>
         <article>
           <FaMotorcycle aria-hidden="true" />
           <h2>Entrega e retirada</h2>
-          <p>Atendemos {areasEntrega}.</p>
+          <p>
+            {loading
+              ? "Carregando áreas de entrega..."
+              : error
+                ? "Áreas de entrega indisponíveis."
+                : areasEntrega
+                  ? `Atendemos ${areasEntrega}.`
+                  : "Nenhuma área de entrega disponível."}
+          </p>
         </article>
         <article>
           <FaWhatsapp aria-hidden="true" />

@@ -1,11 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FaSearch } from "react-icons/fa";
 
-import { storeConfig } from "../../config/store";
 import { useCart } from "../../context/cartContextValue";
+import { useStore } from "../../context/storeContext";
 import { cardapio } from "../../data/cardapio";
 import { withMenuImages } from "../../data/menuImages";
-import { getStoreStatus } from "../../utils/storeStatus";
+import { getMenu } from "../../services/api";
 import CategoriaNav from "./components/CategoriaNav";
 import DeliveryRates from "./components/DeliveryRates";
 import ProdutoCard from "./components/ProdutoCard";
@@ -22,11 +22,31 @@ const normalize = (value) =>
 
 function Cardapio() {
   const { cart, addToCart } = useCart();
+  const { store, loading: storeLoading, error: storeError, refreshStore } = useStore();
   const [toasts, setToasts] = useState([]);
   const [busca, setBusca] = useState("");
-  const status = getStoreStatus(storeConfig.schedule);
+  const [menuBase, setMenuBase] = useState(cardapio);
+  const status = store?.status;
 
-  const menuComImagens = useMemo(() => withMenuImages(cardapio), []);
+  useEffect(() => {
+    let active = true;
+
+    getMenu()
+      .then((data) => {
+        if (active && data?.cardapio?.length) {
+          setMenuBase(data.cardapio);
+        }
+      })
+      .catch(() => {
+        if (active) setMenuBase(cardapio);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const menuComImagens = useMemo(() => withMenuImages(menuBase), [menuBase]);
 
   const secoesFiltradas = useMemo(() => {
     const termo = normalize(busca.trim());
@@ -84,7 +104,12 @@ function Cardapio() {
         <span className="cardapio-hero-eyebrow">pedido rápido</span>
         <h1>Cardápio</h1>
         <p>Escolha uma categoria, adicione ao carrinho e finalize pelo WhatsApp.</p>
-        <StoreStatus status={status} />
+        <StoreStatus
+          status={status}
+          loading={storeLoading}
+          error={storeError}
+          onRetry={refreshStore}
+        />
       </div>
 
       <section className="cardapio-tools" aria-label="Busca do cardápio">
@@ -99,7 +124,12 @@ function Cardapio() {
         </label>
       </section>
 
-      <DeliveryRates />
+      <DeliveryRates
+        areas={store?.locaisEntrega}
+        loading={storeLoading}
+        error={storeError}
+        onRetry={refreshStore}
+      />
 
       <CategoriaNav secoes={menuComImagens} onNavigate={scrollToSecao} />
 
